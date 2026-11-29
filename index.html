@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>15-Puzzle (Sliding Tiles)</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0f172a; }
+  .tile { display: flex; align-items: center; justify-content: center; border-radius: 8px; font-weight: 700; cursor: pointer; transition: all 0.12s ease; user-select: none; }
+  .tile:not(.empty):hover { filter: brightness(1.15); transform: scale(1.03); }
+  .tile.empty { background: #1e293b !important; cursor: default; }
+  .tile.highlight { background: #22c55e !important; color: white; }
+  #puzzle-grid { display: grid; gap: 6px; }
+  .win-banner { animation: popIn 0.4s ease; }
+  @keyframes popIn { from { transform: scale(0.7); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+</style>
+</head>
+<body class="min-h-screen text-white py-6 px-4">
+  <div class="max-w-sm mx-auto">
+    <h1 class="text-3xl font-bold text-center mb-1">15-Puzzle</h1>
+    <p class="text-center text-gray-400 text-sm mb-4">Sliding Tiles · Keyboard: Arrow Keys</p>
+
+    <div class="flex justify-center gap-3 mb-4">
+      <button id="mode-15" class="px-4 py-2 rounded-lg bg-indigo-600 ring-2 ring-indigo-300 font-semibold text-sm transition" aria-label="4x4 mode">4×4 (15)</button>
+      <button id="mode-8" class="px-4 py-2 rounded-lg bg-gray-700 hover:bg-gray-600 font-semibold text-sm transition" aria-label="3x3 mode">3×3 (8)</button>
+    </div>
+
+    <div class="flex justify-between items-center mb-4 bg-gray-800 rounded-xl px-4 py-3">
+      <div class="text-center">
+        <div class="text-xs text-gray-400">Moves</div>
+        <div id="move-count" class="text-xl font-bold text-yellow-300">0</div>
+      </div>
+      <div class="text-center">
+        <div class="text-xs text-gray-400">Time</div>
+        <div id="timer" class="text-xl font-bold text-blue-300">0:00</div>
+      </div>
+      <div class="text-center">
+        <div class="text-xs text-gray-400">Best</div>
+        <div id="best-score" class="text-xl font-bold text-green-300">--</div>
+      </div>
+    </div>
+
+    <div id="puzzle-grid" class="mb-4 mx-auto" style="width:100%;max-width:320px;" role="grid" aria-label="15 puzzle grid"></div>
+
+    <div id="win-panel" class="hidden win-banner mb-4 bg-green-800 border border-green-500 rounded-xl p-4 text-center">
+      <div class="text-2xl font-bold text-green-200 mb-1">🎉 Solved!</div>
+      <div id="win-stats" class="text-green-300 text-sm"></div>
+    </div>
+
+    <div class="flex gap-2 mb-4 flex-wrap justify-center">
+      <button id="shuffle-btn" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg font-semibold text-sm transition" aria-label="Shuffle puzzle">Shuffle</button>
+      <button id="solve-btn" class="px-4 py-2 bg-purple-600 hover:bg-purple-500 rounded-lg font-semibold text-sm transition" aria-label="Auto solve">A* Solve</button>
+      <button id="stop-btn" class="hidden px-4 py-2 bg-red-600 hover:bg-red-500 rounded-lg font-semibold text-sm transition" aria-label="Stop solving">Stop</button>
+    </div>
+
+    <div id="solver-status" class="text-center text-sm text-gray-400 mb-2"></div>
+  </div>
+
+<script>
+let N = 4, tiles = [], moveCount = 0, timerInterval = null, startTime = null, solving = false, solveAnim = null;
+
+function getGoal() {
+  const arr = [];
+  for (let i = 1; i < N * N; i++) arr.push(i);
+  arr.push(0);
+  return arr;
+}
+
+function isGoal(arr) { return arr.every((v, i) => v === (i < N * N - 1 ? i + 1 : 0)); }
+
+function getTileStyle(val) {
+  if (val === 0) return 'empty';
+  const colors = ['#6366f1','#8b5cf6','#ec4899','#ef4444','#f97316','#eab308','#22c55e','#06b6d4','#3b82f6','#a855f7','#e879f9','#f43f5e','#fb923c','#facc15','#4ade80','#22d3ee'];
+  return colors[(val - 1) % colors.length];
+}
+
+function isSolvable(arr) {
+  let inv = 0;
+  const a = arr.filter(v => v !== 0);
+  for (let i = 0; i < a.length; i++)
+    for (let j = i + 1; j < a.length; j++)
+      if (a[i] > a[j]) inv++;
+  if (N % 2 === 1) return inv % 2 === 0;
+  const blankRow = Math.floor(arr.indexOf(0) / N);
+  return (inv + blankRow) % 2 === 1;
+}
+
+function shuffle() {
+  stopSolve();
+  let arr = getGoal().slice();
+  let blank = arr.indexOf(0);
+  const dirs = [-1, 1, -N, N];
+  for (let i = 0; i < 100; i++) {
+    const valid = dirs.filter(d => {
+      const nb = blank + d;
+      if (nb < 0 || nb >= N * N) return false;
+      if (d === 1 && blank % N === N - 1) return false;
+      if (d === -1 && blank % N === 0) return false;
+      return true;
+    });
+    const d = valid[Math.floor(Math.random() * valid.length)];
+    const nb = blank + d;
+    [arr[blank], arr[nb]] = [arr[nb], arr[blank]];
+    blank = nb;
+  }
+  tiles = arr;
+  moveCount = 0;
+  document.getElementById('move-count').textContent = '0';
+  document.getElementById('win-panel').classList.add('hidden');
+  document.getElementById('solver-status').textContent = '';
+  stopTimer();
+  startTimer();
+  render();
+}
+
+function render(winPath = null) {
+  const grid = document.getElementById('puzzle-grid');
+  const size = Math.min(320, window.innerWidth - 40);
+  const tileSize = Math.floor((size - (N - 1) * 6) / N);
+  grid.style.gridTemplateColumns = `repeat(${N}, ${tileSize}px)`;
+  grid.style.width = `${tileSize * N + (N - 1) * 6}px`;
+  grid.innerHTML = '';
+  for (let i = 0; i < tiles.length; i++) {
+    const v = tiles[i];
+    const div = document.createElement('div');
+    div.className = 'tile' + (v === 0 ? ' empty' : '') + (winPath && winPath.has(i) ? ' highlight' : '');
+    div.style.width = tileSize + 'px';
+    div.style.height = tileSize + 'px';
+    div.style.fontSize = tileSize > 50 ? '1.4rem' : '1rem';
+    if (v !== 0) {
+      div.style.background = getTileStyle(v);
+      div.textContent = v;
+      div.setAttribute('role', 'button');
+      div.setAttribute('aria-label', `Tile ${v}`);
+      div.addEventListener('click', () => clickTile(i));
+    } else {
+      div.setAttribute('aria-label', 'Empty space');
+    }
+    grid.appendChild(div);
+  }
+}
+
+function clickTile(i) {
+  if (solving) return;
+  const blank = tiles.indexOf(0);
+  const r1 = Math.floor(i / N), c1 = i % N;
+  const r2 = Math.floor(blank / N), c2 = blank % N;
+  if (Math.abs(r1 - r2) + Math.abs(c1 - c2) !== 1) return;
+  [tiles[i], tiles[blank]] = [tiles[blank], tiles[i]];
+  moveCount++;
+  document.getElementById('move-count').textContent = moveCount;
+  render();
+  if (isGoal(tiles)) onWin();
+}
+
+function onWin() {
+  stopTimer();
+  const elapsed = startTime ? Math.floor((Date.now() - startTime) / 1000) : 0;
+  const key = `nim15_best_${N}`;
+  const best = localStorage.getItem(key);
+  const isBest = !best || moveCount < parseInt(best);
+  if (isBest) localStorage.setItem(key, moveCount);
+  const bestEl = document.getElementById('best-score');
+  bestEl.textContent = localStorage.getItem(key) || '--';
+  document.getElementById('win-stats').textContent = `${moveCount} moves · ${formatTime(elapsed)}${isBest ? ' · 🌟 New Best!' : ''}`;
+  document.getElementById('win-panel').classList.remove('hidden');
+}
+
+function formatTime(s) { return `${Math.floor(s/60)}:${(s%60).toString().padStart(2,'0')}`; }
+
+function startTimer() {
+  startTime = Date.now();
+  timerInterval = setInterval(() => {
+    document.getElementById('timer').textContent = formatTime(Math.floor((Date.now() - startTime) / 1000));
+  }, 1000);
+}
+
+function stopTimer() {
+  if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+}
+
+// A* solver
+function manhattan(arr) {
+  let dist = 0;
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i] === 0) continue;
+    const goal = arr[i] - 1;
+    dist += Math.abs(Math.floor(i / N) - Math.floor(goal / N)) + Math.abs(i % N - goal % N);
+  }
+  return dist;
+}
+
+function aStar(start) {
+  if (isGoal(start)) return [];
+  const startH = manhattan(start);
+  if (startH > 30) return null; // too complex
+
+  const key = arr => arr.join(',');
+  const open = [{ arr: start, g: 0, h: startH, path: [] }];
+  const best = new Map([[key(start), 0]]);
+  const LIMIT = 50000;
+  let iter = 0;
+
+  while (open.length > 0) {
+    iter++;
+    if (iter > LIMIT) return null;
+    // Sort by f = g + h (simple priority queue)
+    open.sort((a, b) => (a.g + a.h) - (b.g + b.h));
+    const { arr, g, path } = open.shift();
+
+    if (isGoal(arr)) return path;
+    if (g > 30) continue;
+
+    const blank = arr.indexOf(0);
+    const r = Math.floor(blank / N), c = blank % N;
+    const moves = [];
+    if (r > 0) moves.push(blank - N);
+    if (r < N - 1) moves.push(blank + N);
+    if (c > 0) moves.push(blank - 1);
+    if (c < N - 1) moves.push(blank + 1);
+
+    for (const nb of moves) {
+      const next = arr.slice();
+      [next[blank], next[nb]] = [next[nb], next[blank]];
+      const k = key(next);
+      const ng = g + 1;
+      if (!best.has(k) || best.get(k) > ng) {
+        best.set(k, ng);
+        open.push({ arr: next, g: ng, h: manhattan(next), path: [...path, nb] });
+      }
+    }
+  }
+  return null;
+}
+
+function stopSolve() {
+  solving = false;
+  if (solveAnim) { clearTimeout(solveAnim); solveAnim = null; }
+  document.getElementById('stop-btn').classList.add('hidden');
+  document.getElementById('solve-btn').classList.remove('hidden');
+}
+
+document.getElementById('solve-btn').addEventListener('click', () => {
+  if (isGoal(tiles)) return;
+  document.getElementById('solver-status').textContent = 'Running A* solver...';
+  document.getElementById('solve-btn').classList.add('hidden');
+  document.getElementById('stop-btn').classList.remove('hidden');
+  solving = true;
+
+  setTimeout(() => {
+    const solution = aStar(tiles.slice());
+    if (!solution) {
+      document.getElementById('solver-status').textContent = 'Board too complex for browser solver, try Re-shuffle';
+      stopSolve();
+      return;
+    }
+    document.getElementById('solver-status').textContent = `Found solution: ${solution.length} moves`;
+    let step = 0;
+    function animStep() {
+      if (!solving || step >= solution.length) { stopSolve(); if (isGoal(tiles)) onWin(); return; }
+      const nb = solution[step];
+      const blank = tiles.indexOf(0);
+      [tiles[blank], tiles[nb]] = [tiles[nb], tiles[blank]];
+      moveCount++;
+      document.getElementById('move-count').textContent = moveCount;
+      render();
+      step++;
+      solveAnim = setTimeout(animStep, 300);
+    }
+    animStep();
+  }, 50);
+});
+
+document.getElementById('stop-btn').addEventListener('click', stopSolve);
+document.getElementById('shuffle-btn').addEventListener('click', shuffle);
+
+document.getElementById('mode-15').addEventListener('click', () => {
+  N = 4;
+  document.getElementById('mode-15').className = 'px-4 py-2 rounded-lg bg-indigo-600 ring-2 ring-indigo-300 font-semibold text-sm transition';
+  document.getElementById('mode-8').className = 'px-4 py-2 rounded-lg bg-gray-700 hover:bg-gray-600 font-semibold text-sm transition';
+  document.getElementById('best-score').textContent = localStorage.getItem('nim15_best_4') || '--';
+  shuffle();
+});
+document.getElementById('mode-8').addEventListener('click', () => {
+  N = 3;
+  document.getElementById('mode-8').className = 'px-4 py-2 rounded-lg bg-indigo-600 ring-2 ring-indigo-300 font-semibold text-sm transition';
+  document.getElementById('mode-15').className = 'px-4 py-2 rounded-lg bg-gray-700 hover:bg-gray-600 font-semibold text-sm transition';
+  document.getElementById('best-score').textContent = localStorage.getItem('nim15_best_3') || '--';
+  shuffle();
+});
+
+document.addEventListener('keydown', e => {
+  if (solving) return;
+  const blank = tiles.indexOf(0);
+  let swap = -1;
+  if (e.key === 'ArrowUp' && Math.floor(blank / N) < N - 1) swap = blank + N;
+  if (e.key === 'ArrowDown' && Math.floor(blank / N) > 0) swap = blank - N;
+  if (e.key === 'ArrowLeft' && blank % N < N - 1) swap = blank + 1;
+  if (e.key === 'ArrowRight' && blank % N > 0) swap = blank - 1;
+  if (swap >= 0) {
+    e.preventDefault();
+    [tiles[blank], tiles[swap]] = [tiles[swap], tiles[blank]];
+    moveCount++;
+    document.getElementById('move-count').textContent = moveCount;
+    render();
+    if (isGoal(tiles)) onWin();
+  }
+});
+
+document.getElementById('best-score').textContent = localStorage.getItem('nim15_best_4') || '--';
+shuffle();
+</script>
+</body>
+</html>
